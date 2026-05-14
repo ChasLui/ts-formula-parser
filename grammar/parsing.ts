@@ -51,9 +51,21 @@ interface ParserContext {
     getVariable(name: string): any;
 }
 
+type OperatorAssociativity = 'left' | 'right';
+interface BinaryOperatorGroup {
+    opSet: ReadonlySet<string>;
+    associativity: OperatorAssociativity;
+}
+
 class Parsing extends EmbeddedActionsParser {
     private utils: Utils;
-    private binaryOperatorsPrecedence: string[][];
+    private static readonly BINARY_OPERATOR_GROUPS: ReadonlyArray<BinaryOperatorGroup> = [
+        { opSet: new Set(['^']), associativity: 'right' },
+        { opSet: new Set(['*', '/']), associativity: 'left' },
+        { opSet: new Set(['+', '-']), associativity: 'left' },
+        { opSet: new Set(['&']), associativity: 'left' },
+        { opSet: new Set(['<', '>', '=', '<>', '<=', '>=']), associativity: 'left' },
+    ];
     private c1?: { ALT: () => string }[]; // Cache for alternatives
 
     /**
@@ -68,13 +80,6 @@ class Parsing extends EmbeddedActionsParser {
             // traceInitPerf: true,
         });
         this.utils = utils;
-        this.binaryOperatorsPrecedence = [
-            ['^'],
-            ['*', '/'],
-            ['+', '-'],
-            ['&'],
-            ['<', '>', '=', '<>', '<=', '>='],
-        ];
         const $ = this;
 
         // Adopted from https://github.com/spreadsheetlab/XLParser/blob/master/src/XLParser/ExcelFormulaGrammar.cs
@@ -105,17 +110,7 @@ class Parsing extends EmbeddedActionsParser {
                 values.push($.SUBRULE2(($ as any).formulaWithPercentOp));
             });
             $.ACTION(() => {
-                // evaluate
-                for (const ops of this.binaryOperatorsPrecedence) {
-                    for (let index = 0, length = infixes.length; index < length; index++) {
-                        const infix = infixes[index];
-                        if (!ops.includes(infix)) continue;
-                        infixes.splice(index, 1);
-                        values.splice(index, 2, this.utils.applyInfix(values[index], infix, values[index + 1]));
-                        index--;
-                        length--;
-                    }
-                }
+                this.reduceBinaryOperators(values, infixes);
             });
 
             return values[0];
@@ -128,7 +123,7 @@ class Parsing extends EmbeddedActionsParser {
 
         ($ as any).RULE('formulaWithPercentOp', () => {
             let value = $.SUBRULE(($ as any).formulaWithUnaryOp);
-            $.OPTION(() => {
+            $.MANY(() => {
                 const postfix = $.CONSUME(PercentOp).image;
                 value = $.ACTION(() => this.utils.applyPostfix(value, postfix));
             });
@@ -399,6 +394,34 @@ class Parsing extends EmbeddedActionsParser {
 
         this.performSelfAnalysis();
     }
+
+    private reduceBinaryOperators(values: any[], infixes: string[]): void {
+        for (const { opSet, associativity } of Parsing.BINARY_OPERATOR_GROUPS) {
+            if (associativity === 'right') {
+                // Right-associative groups, currently exponentiation, must reduce from the end.
+                for (let index = infixes.length - 1; index >= 0; index--) {
+                    if (!opSet.has(infixes[index])) continue;
+                    this.applyInfixAt(values, infixes, index);
+                }
+                continue;
+            }
+
+            for (let index = 0, length = infixes.length; index < length; index++) {
+                if (!opSet.has(infixes[index])) continue;
+                this.applyInfixAt(values, infixes, index);
+                // Re-check the same position because splicing shifts later operators left.
+                index--;
+                length--;
+            }
+        }
+    }
+
+    private applyInfixAt(values: any[], infixes: string[], index: number): void {
+        const infix = infixes[index];
+        infixes.splice(index, 1);
+        values.splice(index, 2, this.utils.applyInfix(values[index], infix, values[index + 1]));
+    }
+
 }
 
 export {
