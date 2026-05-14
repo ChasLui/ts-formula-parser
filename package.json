@@ -68,6 +68,7 @@
     "jstat": "^1.9.6"
   },
   "devDependencies": {
+    "@types/node": "24.1.0",
     "@vitest/coverage-v8": "^2.1.1",
     "coveralls-next": "^5.0.0",
     "docdash": "^2.0.2",
